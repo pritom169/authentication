@@ -51,12 +51,34 @@ This starts 4 services:
 - **Backend API** on port 4000
 - **Frontend** on port 3000
 
-### Test Users (pre-configured)
+### Identities & Credentials
 
-| User | Password | Role |
-|------|----------|------|
-| user@demo.com | password | user |
-| admin@demo.com | password | admin |
+All identities below are seeded automatically from [keycloak/realm-export.json](keycloak/realm-export.json) on first startup — no manual setup required.
+
+**Application users** (realm `auth-demo`):
+
+| Username / Email | Password | Name | Realm Roles |
+|------------------|----------|------|-------------|
+| `user@demo.com` | `password` | Demo User | `user` |
+| `admin@demo.com` | `password` | Demo Admin | `admin`, `user` |
+
+**Keycloak admin console** (http://localhost:8080):
+
+| Username | Password | Purpose |
+|----------|----------|---------|
+| `admin` | `admin` | Master realm administrator (manage realms, users, clients) |
+
+**OIDC client** (used by the frontend):
+
+| Field | Value |
+|-------|-------|
+| Realm | `auth-demo` |
+| Client ID | `auth-demo-frontend` |
+| Client type | Confidential (`directAccessGrants` + `standardFlow` enabled) |
+| Client secret | `super-secret-key-12345` |
+| Redirect URI | `http://localhost:3000/*` |
+
+> ⚠️ These are demo credentials checked into the repo for local use only. Never reuse them in any deployed environment.
 
 ## Endpoints
 
@@ -85,6 +107,53 @@ This starts 4 services:
 - Admin console: `admin` / `admin`
 - Realm: `auth-demo`
 - Client: `auth-demo-frontend`
+
+## Verifying the Setup
+
+Use these steps to confirm the project is working end-to-end after `docker compose up --build`.
+
+### 1. Confirm services are healthy
+
+```bash
+docker compose ps                                  # all 4 services should be "running"/"healthy"
+curl http://localhost:4000/api/health              # → { "status": "ok" }
+curl http://localhost:4000/api/public/message      # public endpoint, no auth required
+```
+
+Open http://localhost:8080 and sign in to the Keycloak admin console with `admin` / `admin`, then switch to the **auth-demo** realm to inspect the seeded users, roles, and client.
+
+### 2. Verify the login flow in the browser
+
+1. Open http://localhost:3000 and click **Sign in** — you are redirected to Keycloak.
+2. Log in as **`user@demo.com` / `password`**.
+3. Visit `/dashboard` (loads data from the protected API) and `/profile` (shows your OIDC claims and a token introspection result).
+4. Visit `/admin` — access should be **denied** for the `user` role.
+5. Sign out, then sign back in as **`admin@demo.com` / `password`** and confirm `/admin` is now accessible.
+
+### 3. Verify the protected API directly (curl)
+
+Because the client has direct access grants enabled, you can request a token straight from Keycloak and exercise the backend without the browser.
+
+```bash
+# Request an access token for the regular user
+TOKEN=$(curl -s http://localhost:8080/realms/auth-demo/protocol/openid-connect/token \
+  -d grant_type=password \
+  -d client_id=auth-demo-frontend \
+  -d client_secret=super-secret-key-12345 \
+  -d username=user@demo.com \
+  -d password=password \
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+
+# Authenticated profile endpoint — succeeds
+curl -H "Authorization: Bearer $TOKEN" http://localhost:4000/api/profile
+
+# Admin-only endpoint with a non-admin token — returns 403 Forbidden
+curl -i -H "Authorization: Bearer $TOKEN" http://localhost:4000/api/admin/dashboard
+```
+
+To verify RBAC from the other side, repeat the token request with `username=admin@demo.com` and confirm `/api/admin/dashboard` now returns `200 OK`.
+
+> Tip: paste the value of `$TOKEN` into [jwt.io](https://jwt.io) to inspect the claims, or call `GET /api/introspect` with the bearer token to see the RFC 7662 introspection response from Keycloak.
 
 ## Project Structure
 
